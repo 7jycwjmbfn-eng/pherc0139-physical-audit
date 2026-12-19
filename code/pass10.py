@@ -28,7 +28,7 @@ from pass5b import Y1_0, X1_0, ERODE, HI4, OUT, read_zrange, zmeta, ZCH
 from pass7b import normal_field
 
 TH = 65
-DST = Path("/root/fl_probe/reg0139/reg2/labels0139_L1.zarr")
+DST = Path("/root/fl_probe/reg0139/reg2/labels0139_L1_seams.zarr")
 BLOSC = numcodecs.Blosc(cname="zstd", clevel=5, shuffle=1)
 CH = 128
 HI = MINV = OFFV = None
@@ -36,16 +36,21 @@ SHAPE = None            # (z,y,x) of the packaged window, L1 vox
 
 
 def slab_work(iz):
-    origin = np.array([iz * 96, Y1_0, X1_0], float)
+    # Erode with real neighboring slices. Keep the outer array edge invalid.
+    left = ERODE if iz > ZCH[0] else 0
+    right = ERODE if iz < ZCH[-1] else 0
+    origin = np.array([iz * 96 - left, Y1_0, X1_0], float)
     aoff = MINV @ (origin - OFFV)
-    out_shape = (96, SHAPE[1], SHAPE[2])
+    out_shape = (96 + left + right, SHAPE[1], SHAPE[2])
     hiT = ndi.affine_transform(HI, MINV, offset=aoff,
                                output_shape=out_shape, order=1)
     valid = ndi.binary_erosion(hiT > 0, iterations=ERODE)
+    hiT = hiT[left:left + 96]
+    valid = valid[left:left + 96]
     material = (hiT > TH) & valid
     flags = valid.astype(np.uint8)
     flags |= material.astype(np.uint8) << 1
-    for k in range(out_shape[0]):
+    for k in range(96):
         tb = material[k]
         if tb.sum() < 500:
             continue
@@ -77,7 +82,8 @@ def slab_work(iz):
                     continue
                 by1 = min((cyc + 1) * CH, SHAPE[1])
                 bx1 = min((cxc + 1) * CH, SHAPE[2])
-                blk = np.zeros((bz1 - bz0, CH, CH), np.uint8)
+                # Store full Zarr chunks even at the last, short Z edge.
+                blk = np.zeros((CH, CH, CH), np.uint8)
                 part = flags[s0 - z_loc:s1 - z_loc,
                              cyc * CH:by1, cxc * CH:bx1]
                 blk[s0 - bz0:s1 - bz0, :part.shape[1], :part.shape[2]] = part
@@ -118,7 +124,8 @@ def main():
     SHAPE = (nz, 2304, 2208)     # same box as the audit slabs (pass5b)
     print(f"window {SHAPE}, origin L1 = ({ZCH[0]*96}, {Y1_0}, {X1_0})",
           flush=True)
-    DST.mkdir(parents=True, exist_ok=True)
+    # Existing chunks are OR-merged, so never reuse an output directory.
+    DST.mkdir(parents=True, exist_ok=False)
     with ProcessPoolExecutor(max_workers=4) as ex:
         for iz in ex.map(slab_work, list(ZCH)):
             print(f"slab {iz} done t={time.time()-t0:.0f}s", flush=True)
@@ -137,6 +144,8 @@ def main():
         origin_l1=[ZCH[0] * 96, Y1_0, X1_0],
         bits=dict(valid=1, material=2, centerline=4, recto_band=8),
         material_threshold=65,
+        slab_erosion_halo=3,
+        center_preserving_affine=False,
         registration_heldout_um=4.09,
         source_hi_volume="20260413113053 (1.129 um)")
     (DST / ".zattrs").write_text(json.dumps(attrs, indent=1))

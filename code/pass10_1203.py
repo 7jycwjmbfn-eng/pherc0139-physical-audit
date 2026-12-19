@@ -24,7 +24,7 @@ sys.path.insert(0, "/root/fl_probe/reg1203")
 import pass5b_1203 as S
 
 OUT = Path("/root/fl_probe/reg1203/reg")
-DST = Path("/root/fl_probe/reg1203/reg/labels1203_L1.zarr")
+DST = Path("/root/fl_probe/reg1203/reg/labels1203_L1_seams.zarr")
 BLOSC = numcodecs.Blosc(cname="zstd", clevel=5, shuffle=1)
 CH = 128
 SHAPE = (len(S.ZCH) * 96, 3456, 3456)
@@ -33,17 +33,25 @@ Z_ORIGIN = S.ZCH[0] * 96
 
 def slab_work(iz):
     z1_0 = iz * 96
-    pts = np.array([[z1_0, 0, 0], [z1_0 + 96, 3400, 3400]], float)
-    hz = (S.Minv1 @ pts.T).T[:, 0] + S.off1[0]
-    hz0 = max(int(min(hz)) - 4, 0)
-    hi = read_zrange(S.HI3, hz0, int(max(hz)) + 5)
-    aoff = (S.off1 + np.array([z1_0, 0, 0]) @ S.Minv1.T
-            - np.array([hz0, 0, 0]))
+    # Erode with real neighboring slices. Keep the outer array edge invalid.
+    left = S.ERODE if iz > S.ZCH[0] else 0
+    right = S.ERODE if iz < S.ZCH[-1] else 0
+    start = z1_0 - left
+    depth = 96 + left + right
+    # Bound input Z using all corners, including mixed signs in Minv1.
+    pts = np.array([[z, y, x] for z in (start, start + depth - 1)
+                    for y in (0, SHAPE[1] - 1) for x in (0, SHAPE[2] - 1)])
+    hz = pts @ S.Minv1[0] + S.off1[0]
+    hz0 = max(int(np.floor(hz.min())) - 1, 0)
+    hi = read_zrange(S.HI3, hz0, int(np.ceil(hz.max())) + 2)
+    aoff = S.off1 + S.Minv1[:, 0] * start - np.array([hz0, 0, 0])
     hiT = ndi.affine_transform(hi, S.Minv1, offset=aoff,
-                               output_shape=(96, SHAPE[1], SHAPE[2]),
+                               output_shape=(depth, SHAPE[1], SHAPE[2]),
                                order=1)
     del hi
     valid = ndi.binary_erosion(hiT > 0, iterations=S.ERODE)
+    hiT = hiT[left:left + 96]
+    valid = valid[left:left + 96]
     material = (hiT > S.TH) & valid
     flags = valid.astype(np.uint8)
     flags |= material.astype(np.uint8) << 1
@@ -107,7 +115,8 @@ def main():
     S.TH = int(lo_pk + np.argmin(
         h[lo_pk:100 + int(np.argmax(h[100:]))]))
     print(f"TH={S.TH}", flush=True)
-    DST.mkdir(parents=True, exist_ok=True)
+    # Existing chunks are OR-merged, so never reuse an output directory.
+    DST.mkdir(parents=True, exist_ok=False)
     with ProcessPoolExecutor(max_workers=3) as ex:
         for iz in ex.map(slab_work, list(S.ZCH)):
             print(f"slab {iz} t={time.time()-t0:.0f}s", flush=True)
@@ -136,6 +145,8 @@ def main():
         bits=dict(valid=1, material=2, centerline=4, recto_band=8,
                   boundary_poor=16),
         material_threshold=int(S.TH),
+        slab_erosion_halo=3,
+        center_preserving_affine=False,
         registration_heldout_um=2.38,
         source_hi_volume="20260319130212 (2.403 um)"), indent=1))
     sz = subprocess.run(["du", "-sh", str(DST)], capture_output=True,
