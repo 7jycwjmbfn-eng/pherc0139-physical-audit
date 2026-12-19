@@ -67,3 +67,9 @@ Runtimes on the test machine: stage 1 ~30 min (22 cores), stages 2-7 5-10 min ea
 ## PHerc1203
 
 The `code/*_1203.py` drivers re-run the same stages on PHerc1203 (volumes `20250820131727` at 9.362 um and `20260319130212` at 2.403 um; predictions `20250820131727-surface-20260413222639-surface-m7-L0-th0.2`). Data windows and chunk ranges are in each driver's header. The run order mirrors the 0139 stages: `pass1_1203` (global lock, with the same selftest), `pass2_1203`, `pass3_1203` (held-out CV), `survey_1203` + `calib_1203` (zone calibration), `pass5b_1203` (stratified audit), `pass7_1203` (side audit), `pass10_1203` (labels). The 1203 volumes are ~3x larger; stages run with 3 workers and stay under 27 GB RAM.
+
+## Checking the 96-slice boundaries
+
+The v1.0 builders eroded each slab separately, masking three planes on either side of every internal cut. Run `python3 code/test_slab_erosion.py` with the evaluation dependencies above. It checks both writers against whole-volume erosion on synthetic sheets with a hole, then tests whether the evaluator detects a missing section.
+
+The updated builders read three neighboring planes before erosion and write only the original 96 planes. They require fresh output directories (`labels0139_L1_seams.zarr` and `labels1203_L1_seams.zarr`) because the merge combines chunks with bitwise OR. Downloaded labels and published self-checks remain unchanged. Rebuild labels and score all predictions against the same version before comparing results.
